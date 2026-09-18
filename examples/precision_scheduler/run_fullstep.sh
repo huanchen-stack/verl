@@ -16,7 +16,7 @@
 # Usage:  RUN_DIR=... MODEL_KEY=qwen3_5_9b POLICY=tail_t8 [knobs...] run_fullstep.sh [extra hydra overrides...]
 # Knobs (all optional): TRAINER=megatron TRAIN_BATCH_SIZE=16 ROLLOUT_N=4 RESPONSE_CAP=16384 PROMPT_CAP=2048
 #   MAX_MODEL_LEN=cap+prompt GMEM=0.50 TOTAL_STEPS=4 SAVE_FREQ=-1 ACTOR_LR=1e-6 USE_KL_LOSS=True
-#   PPO_MAX_TOKEN_LEN=18432 ENFORCE_EAGER=false WEIGHT_BUCKET_MB=4096 ROLLOUT_SEED=42 MAX_CKPT_TO_KEEP=2
+#   PPO_MAX_TOKEN_LEN=<prompt+response, default max_model_len> ENFORCE_EAGER=false WEIGHT_BUCKET_MB=4096 ROLLOUT_SEED=42 MAX_CKPT_TO_KEEP=2
 #   USE_FUSED_KERNELS=true USE_DYNAMIC_BSZ=true ACTOR_PARAM_OFFLOAD=false
 #   CALCULATE_LOG_PROBS=True (rollout log-probs; rollout-only recipes set False)
 #   megatron only: RECOMPUTE_GRANULARITY=full RECOMPUTE_METHOD=uniform RECOMPUTE_NUM_LAYERS=1
@@ -35,7 +35,10 @@ requests_per_step="$((train_batch_size * rollout_n))"
 response_cap="${RESPONSE_CAP:-16384}"
 prompt_cap="${PROMPT_CAP:-2048}"
 max_model_len="${MAX_MODEL_LEN:-$((response_cap + prompt_cap))}"
-ppo_max_token_len="${PPO_MAX_TOKEN_LEN:-18432}"
+# Must exceed prompt+response of the longest sequence in the batch, otherwise verl's
+# rearrange_micro_batches asserts. Default to max_model_len (= 18432 for the old
+# 16384+2048 caps, so this is backward compatible).
+ppo_max_token_len="${PPO_MAX_TOKEN_LEN:-$max_model_len}"
 gmem="${GMEM:-0.50}"
 steps="${TOTAL_STEPS:-4}"
 save_freq="${SAVE_FREQ:--1}"

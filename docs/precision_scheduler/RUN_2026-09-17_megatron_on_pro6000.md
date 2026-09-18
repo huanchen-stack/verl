@@ -80,3 +80,38 @@ Note vLLM's `phi3.py` self-maps `qkv_proj -> [qkv_proj]`, so the bridge's fused 
 layout is correct; the fusion itself is not the bug.
 
 Until this is fixed, Phi-4-mini cannot produce an RL-step number on Megatron. Qwen can.
+
+## Two blockers hit when moving Qwen3.5-9B to cap 24576 (2026-09-17 evening)
+
+### 1. Per-GPU token budget was a constant
+
+`run_fullstep.sh` hardcoded `ppo_max_token_len_per_gpu=18432`, which happens to equal the
+default `16384 + 2048` caps. At `RESPONSE_CAP=24576` a 24632-token sequence tripped verl's
+`rearrange_micro_batches` assertion (`max_token_len must be greater than the sequence length`).
+The budget now defaults to `max_model_len` (prompt cap + response cap), which reproduces 18432
+for the old caps. `PPO_MAX_TOKEN_LEN` still overrides.
+
+### 2. cuDNN fused attention has no kernel for 256-wide heads on sm_120
+
+Both baseline stages died in `actor_rollout_compute_log_prob` with
+
+```
+fused_attn_arbitrary_seqlen_fwd_impl: cuDNN Error: ... CUDNN_STATUS_EXECUTION_FAILED_CUDA_DRIVER
+torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+```
+
+Qwen3.5-9B is 16 query heads / 4 KV heads / `head_dim=256`. A standalone probe of
+`transformer_engine.pytorch.attention.DotProductAttention` at that shape shows the cuDNN
+(`fused`) backend is unavailable for **every** sequence length tried (8192 through 26624), in both
+`thd` and `sbhd` layouts — TE raises "No dot product attention backend is available" when
+`NVTE_FLASH_ATTN=0 NVTE_UNFUSED_ATTN=0`. FlashAttention 2.8.3 handles all of them, forward and
+backward. The automatic selector nevertheless routed to cuDNN in the real run, most likely
+because packed variable-length batches with padded offsets are a layout only cuDNN advertises.
+
+Fix: `ATTENTION_BACKEND=flash`, now the default in `run_qwen_megatron_lane.sh`. Verified with a
+one-step bf16 run at the full cap (`ps_runs/qwen_probe_flash`): step 613 s, generation 356 s,
+old log-prob 91 s, update 130 s, mean response 3396 tokens, peak 31.3 GiB allocated. Step 1
+carries the Megatron/TE warm-up, so steady-state steps are shorter.
+
+Note this is not a general default: it is specific to sm_120 plus `head_dim > 128`. Phi-4-mini
+(`head_dim=128`) is not affected.
