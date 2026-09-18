@@ -19,6 +19,11 @@ STAGES=${STAGES:-"bf16 w4 calib ema"}
 CAP=${CAP:-24576}
 STEPS=${STEPS:-16}
 EMA_STEPS=${EMA_STEPS:-21}
+# Downstream training cost per sampled token, required by decision 10(c) before any EMA run.
+# Fitted with `cli.py fit-downstream --kind metrics` on this lane's own Megatron rows (bf16 and
+# w4a16 pooled, steps 6-16, n=22): 5.77e-4 s/token, intercept -2.7 s, R2 0.746. Leaving this at
+# 0 makes the cost model blind to token inflation, which is the dominant effect at this cap.
+DOWNSTREAM_SLOPE=${DOWNSTREAM_SLOPE:-0.000577}
 
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
 export PYTHONPATH="$VLLM_PS:$VERL_PS${PYTHONPATH:+:$PYTHONPATH}"
@@ -69,6 +74,7 @@ for stage in $STAGES; do
         RUN_DIR="$d" RAY_TMPDIR="$rt" MODEL_KEY=qwen3_5_9b EXPERIMENT_NAME=ema_w4a16 \
           PROJECT_NAME=qwen_megatron DATA_DIR="$DATA_DIR" INITIAL_BATCH=32 ROLLOUT_N=4 \
           RESPONSE_CAP="$CAP" TOTAL_STEPS="$EMA_STEPS" SAVE_FREQ=-1 RUNNER=full_step \
+          DOWNSTREAM_SLOPE="$DOWNSTREAM_SLOPE" \
           BF_TRACE="$CAL/bf16/traces/request_lifetimes_replica000_node000.jsonl" \
           W4_TRACE="$CAL/w4a16/traces/request_lifetimes_replica000_node000.jsonl" \
           HEATMAP="$HEAT/heatmap.json" \
