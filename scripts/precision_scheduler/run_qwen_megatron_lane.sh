@@ -16,6 +16,10 @@ RUN_ROOT=${RUN_ROOT:-$HOME/ps_runs/qwen_megatron}
 HEAT=${HEAT:-$HOME/experiments/qwen35_9b_fastpath_heatmap}
 CAL=${CAL:-$RUN_ROOT/calibration}
 STAGES=${STAGES:-"bf16 w4 calib ema"}
+# NVFP4 arm (STAGES="nvfp4 calib_nvfp4 ema_nvfp4"): same dual-precision runtime, ModelOpt
+# NVFP4 shadow instead of the AutoRound W4A16 one. Reuses the bf16 baseline and calibration.
+NVFP4_MODEL=${NVFP4_MODEL:-AxionML/Qwen3.5-9B-NVFP4}
+HEAT_NVFP4=${HEAT_NVFP4:-$HEAT/heatmap_nvfp4.json}
 CAP=${CAP:-24576}
 STEPS=${STEPS:-16}
 EMA_STEPS=${EMA_STEPS:-21}
@@ -54,30 +58,36 @@ for stage in $STAGES; do
   case "$stage" in
     bf16) run_stage bf16 bf16 "" "$STEPS" ;;
     w4)   run_stage w4a16 full_w4 "" "$STEPS" ;;
-    calib)
-        for p in bf16 w4a16; do
+    nvfp4) run_stage nvfp4 full_w4 "$NVFP4_MODEL" "$STEPS" ;;
+    calib|calib_nvfp4)
+        case "$stage" in calib) precisions="bf16 w4a16";; *) precisions="nvfp4";; esac
+        for p in $precisions; do
             d="$CAL/$p"; [ -f "$d/COMPLETE" ] && continue
             rt="$HOME/rt/qcal$(echo $p | tr -d 'aeiou')"; rm -rf "$rt"; mkdir -p "$rt"
             echo "[lane] === calibration $p (128 distinct requests, no groups) ==="
-            case "$p" in bf16) pol=bf16;; *) pol=full_w4;; esac
-            RUN_DIR="$d" RAY_TMPDIR="$rt" MODEL_KEY=qwen3_5_9b POLICY="$pol" \
+            case "$p" in bf16) pol=bf16; shadow="";; nvfp4) pol=full_w4; shadow="$NVFP4_MODEL";; *) pol=full_w4; shadow="";; esac
+            RUN_DIR="$d" RAY_TMPDIR="$rt" MODEL_KEY=qwen3_5_9b POLICY="$pol" INT4_MODEL_PATH="$shadow" \
               EXPERIMENT_NAME="calib_$p" PROJECT_NAME=qwen_megatron_calib DATA_DIR="$DATA_DIR" \
               TRAIN_BATCH_SIZE=128 ROLLOUT_N=1 RESPONSE_CAP="$CAP" TOTAL_STEPS=1 SAVE_FREQ=-1 \
               bash "$VERL_PS/examples/precision_scheduler/recipes/rollout_only.sh"
             echo "[lane] calibration $p exit=$?"
         done ;;
-    ema)
-        d="$RUN_ROOT/ema_w4a16"
+    ema|ema_nvfp4)
+        case "$stage" in
+          ema) arm=w4a16; shadow=""; heat="$HEAT/heatmap.json";;
+          *)   arm=nvfp4; shadow="$NVFP4_MODEL"; heat="$HEAT_NVFP4";;
+        esac
+        d="$RUN_ROOT/ema_$arm"
         [ -f "$d/COMPLETE" ] && { echo "[lane] ema already COMPLETE"; continue; }
-        rt="$HOME/rt/qema"; rm -rf "$rt"; mkdir -p "$rt"
+        rt="$HOME/rt/qema$arm"; rm -rf "$rt"; mkdir -p "$rt"
         echo "[lane] === EMA scheduler ($EMA_STEPS steps) ==="
-        RUN_DIR="$d" RAY_TMPDIR="$rt" MODEL_KEY=qwen3_5_9b EXPERIMENT_NAME=ema_w4a16 \
+        RUN_DIR="$d" RAY_TMPDIR="$rt" MODEL_KEY=qwen3_5_9b EXPERIMENT_NAME="ema_$arm" INT4_MODEL_PATH="$shadow" \
           PROJECT_NAME=qwen_megatron DATA_DIR="$DATA_DIR" INITIAL_BATCH=32 ROLLOUT_N=4 \
           RESPONSE_CAP="$CAP" TOTAL_STEPS="$EMA_STEPS" SAVE_FREQ=-1 RUNNER=full_step \
           DOWNSTREAM_SLOPE="$DOWNSTREAM_SLOPE" \
           BF_TRACE="$CAL/bf16/traces/request_lifetimes_replica000_node000.jsonl" \
-          W4_TRACE="$CAL/w4a16/traces/request_lifetimes_replica000_node000.jsonl" \
-          HEATMAP="$HEAT/heatmap.json" \
+          W4_TRACE="$CAL/$arm/traces/request_lifetimes_replica000_node000.jsonl" \
+          HEATMAP="$heat" \
           bash "$VERL_PS/examples/precision_scheduler/recipes/continuous_ema.sh"
         echo "[lane] ema exit=$?" ;;
   esac
