@@ -73,6 +73,24 @@ def trace_lengths(
     return starts, finishes
 
 
+def continuation_lengths(path: Path, *, cap: int | None = None) -> list[tuple[int, int]]:
+    """``(cut_frontier, final_length)`` per finished request of a tail-W4 continuation trace.
+
+    Start rows carry ``cut_frontier`` (BF16 prefix length in generated tokens); the finish row's
+    ``generation_tokens`` counts only the W4 continuation, so the final length is their sum.
+    """
+    cuts: dict[str, int] = {}
+    out: list[tuple[int, int]] = []
+    for item in read_jsonl(path):
+        rid = str(item.get("request_id", ""))
+        if item.get("event") == "start" and "cut_frontier" in item:
+            cuts[rid] = int(item["cut_frontier"])
+        elif item.get("event") == "finish" and rid in cuts and "generation_tokens" in item:
+            final = cuts[rid] + int(item["generation_tokens"])
+            out.append((cuts[rid], final if cap is None else min(final, cap)))
+    return out
+
+
 def final_lengths(starts: list[dict[str, Any]], finishes: dict[str, int]) -> np.ndarray:
     return np.asarray([finishes[str(row["request_id"])] for row in starts], dtype=np.int64)
 
@@ -133,6 +151,18 @@ def cohort_observation(
     if not len(entries):
         return None
     return entries, finals, skipped
+
+
+def cohort_frontier(cohort: dict[str, Any], entries: np.ndarray) -> int:
+    """The response frontier a cohort was switched at, for routing it to a W4 group.
+
+    This is the trigger's ``applied_response_tokens``: the frontier whose W4 group priced the switch.
+    Per-request entries trail it by a few tokens, so their median can sit just below that group's cut
+    (2748 against 2750) and would route the cohort to the next lower group, leaving the group that
+    priced the decision without its observations.  Cohorts without a trigger fall back to the median.
+    """
+    applied = (cohort.get("trigger") or {}).get("applied_response_tokens")
+    return int(applied) if applied is not None else int(np.median(entries))
 
 
 def read_metrics(paths: list[Path]) -> list[dict[str, Any]]:

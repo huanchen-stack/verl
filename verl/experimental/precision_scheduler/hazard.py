@@ -64,12 +64,23 @@ class HazardTable:
         )
 
 
-def components(entries: np.ndarray, finals: np.ndarray, grid: PolicyGrid) -> HazardTable:
-    """Empirical risk/event fractions per bin from per-request entry tokens and final lengths."""
+def components(
+    entries: np.ndarray, finals: np.ndarray, grid: PolicyGrid, events: np.ndarray | None = None
+) -> HazardTable:
+    """Empirical risk/event fractions per bin from per-request entry tokens and final lengths.
+
+    A request is at risk in every bin from its entry to its final length. ``events`` marks which
+    finals are real finishes (default: every final below the cap); a censored request -- one that
+    left the observed precision at ``final`` without finishing, e.g. a BF16 request switched to W4
+    there -- passes ``False`` so it drops out of the risk set without counting as an event.
+    """
     entries = np.asarray(entries, dtype=np.int64)
     finals = np.minimum(np.asarray(finals, dtype=np.int64), grid.cap)
     if entries.shape != finals.shape:
         raise ValueError("entries and finals must have the same shape")
+    events_arr = finals < grid.cap if events is None else (np.asarray(events, dtype=bool) & (finals < grid.cap))
+    if events_arr.shape != finals.shape:
+        raise ValueError("events must have the same shape as finals")
     frontiers = grid.frontiers
     table = HazardTable.empty(len(frontiers))
     for i, start in enumerate(frontiers):
@@ -81,7 +92,7 @@ def components(entries: np.ndarray, finals: np.ndarray, grid: PolicyGrid) -> Haz
         alive = eligible & (finals >= start)
         table.risk[i] = alive.sum() / denominator
         bin_end = min(int(start) + grid.step, grid.cap)
-        table.event[i] = np.sum(alive & (finals < bin_end) & (finals < grid.cap)) / denominator
+        table.event[i] = np.sum(alive & (finals < bin_end) & events_arr) / denominator
     return table
 
 
@@ -97,6 +108,31 @@ def ema_update(old: HazardTable, new: HazardTable, alpha: float) -> HazardTable:
     result.event[mask] = (1.0 - alpha) * old.event[mask] + alpha * new.event[mask]
     result.observed |= mask
     return result
+
+
+def weighted_update(
+    old: HazardTable,
+    new: HazardTable,
+    n_new: int,
+    n_seen: int,
+    *,
+    prior_weight: float,
+    alpha_min: float = 0.0,
+) -> tuple[HazardTable, float]:
+    """Count-weighted blend: ``w = max(n_new / (prior_weight + n_seen + n_new), alpha_min)`` on observed bins.
+
+    ``n_seen`` counts the online requests already blended into ``old`` (the calibration itself is
+    worth ``prior_weight`` requests). The weight therefore starts near ``n_new / prior_weight`` (fast
+    learning while evidence is thin) and decays toward ``alpha_min`` (a slow EMA that tracks drift);
+    a 4-request cohort after 90 online requests moves a bin by ~3 %, not by a fixed 20 %.
+    Returns the blended table and the weight used.
+    """
+    if n_new <= 0:
+        return old.copy(), 0.0
+    if prior_weight < 0 or n_seen < 0 or not 0.0 <= alpha_min <= 1.0:
+        raise ValueError("prior_weight and n_seen must be >= 0 and alpha_min in [0, 1]")
+    weight = max(float(n_new) / float(prior_weight + n_seen + n_new), float(alpha_min))
+    return ema_update(old, new, min(weight, 1.0)), min(weight, 1.0)
 
 
 def survival(table: HazardTable, start_index: int) -> np.ndarray:

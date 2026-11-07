@@ -62,15 +62,32 @@ REQUIRED_LOOKUP = (
 REQUIRED_COST_MODEL = ("response_cap", "downstream_seconds_per_token", "switch_overhead_seconds")
 
 
+def _w4_tables_by_frontier(w4: Any, grid: PolicyGrid) -> list[HazardTable]:
+    """Per candidate frontier bin, the W4 table that prices a switch there (one table, or a group per cut)."""
+    from .calibration import W4Group, w4_group_for  # local import: calibration imports hazard/cost_model only
+
+    if isinstance(w4, HazardTable):
+        return [w4] * len(grid.frontiers)
+    groups = list(w4)
+    if not groups or not all(isinstance(g, W4Group) for g in groups):
+        raise TypeError("w4 must be a HazardTable or a list of W4Group")
+    return [w4_group_for(groups, int(f)).table for f in grid.frontiers]
+
+
 def build_decisions(
     bf: HazardTable,
-    w4: HazardTable,
+    w4: Any,
     cache: dict[str, np.ndarray],
     grid: PolicyGrid,
     slope: float,
     w4_token_penalty: float = 0.0,
+    min_switch_frontier: int = 0,
 ) -> np.ndarray:
     """Dense committed-frontier table ``[frontier, prompt bucket, live]`` (0 = never switch).
+
+    ``w4`` is either one after-switch hazard table (legacy: the uniform-W4 baseline) or a list of
+    :class:`~.calibration.W4Group`; with groups, a candidate switch at ``F`` is priced with the
+    group whose cut is the largest at or below ``F`` (what a request switched there does next).
 
     ``w4_token_penalty`` (seconds per expected INT4-decoded token, default 0) prices the quality
     cost of decoding under the INT4 shadow. It is charged on the W4 segment only, exactly like
@@ -79,10 +96,19 @@ def build_decisions(
     few percent from ~1K to ~8K tokens on Qwen3.5-9B) while uniform W4 costs several reward
     points, and this term moves the committed frontier to the late edge of that band. ``0``
     reproduces the original cost-only search.
+
+    ``min_switch_frontier`` (default 0) removes candidate switch frontiers below it. With tail-W4 groups the
+    calibration has no BF16-prefix continuation below the first tail cut: a switch there is priced by the
+    uniform-W4 group (W4 from the first token), a different process, and once the first tail group learns that
+    its continuations run long the search escapes to that unpriced region (Qwen3.5-4B, 2026-09-25: every rollout
+    from 16 on switched at 2250 with the first cut at 2750). The watcher floors candidates at the first tail cut.
     """
     if w4_token_penalty < 0:
         raise ValueError("w4_token_penalty must be >= 0")
     frontiers = grid.frontiers
+    first_candidate = int(np.searchsorted(frontiers, int(min_switch_frontier)))
+    tables = _w4_tables_by_frontier(w4, grid)
+    w4_survivals = [survival(tables[k], k) for k in range(len(frontiers))]
     decisions = np.zeros(grid.shape, dtype=np.int64)
     w4_slope = slope + w4_token_penalty
     for fi in range(len(frontiers)):
@@ -90,11 +116,11 @@ def build_decisions(
         stay = trajectory_cost_grid(cache, grid, "bf16", fi, bf_alive, slope)
         best_cost = np.full_like(stay, np.inf)
         best_frontier = np.zeros_like(decisions[fi])
-        for future_fi in range(fi, len(frontiers)):
+        for future_fi in range(max(fi, first_candidate), len(frontiers)):
             prefix_bins = future_fi - fi
             prefix = trajectory_cost_grid(cache, grid, "bf16", fi, bf_alive[:prefix_bins], slope)
             reach = float(bf_alive[prefix_bins])
-            w4_alive = survival(w4, future_fi) * reach
+            w4_alive = w4_survivals[future_fi] * reach
             candidate = prefix + trajectory_cost_grid(cache, grid, "w4", future_fi, w4_alive, w4_slope)
             improve = candidate < best_cost
             best_cost[improve] = candidate[improve]
@@ -102,6 +128,21 @@ def build_decisions(
         eligible = best_cost < stay
         decisions[fi][eligible] = best_frontier[eligible]
     return decisions
+
+
+def limit_decision_step(previous: np.ndarray | None, new: np.ndarray, max_step_tokens: int) -> np.ndarray:
+    """Hysteresis: move each committed frontier at most ``max_step_tokens`` toward the new value per revision.
+
+    Cells that were or become ``0`` (never switch) pass through unchanged; ``max_step_tokens <= 0``
+    disables the limit.
+    """
+    if previous is None or max_step_tokens <= 0 or previous.shape != new.shape:
+        return new
+    out = new.copy()
+    both = (previous > 0) & (new > 0)
+    delta = np.clip(new - previous, -max_step_tokens, max_step_tokens)
+    out[both] = previous[both] + delta[both]
+    return out
 
 
 def policy_from_decisions(
@@ -159,7 +200,7 @@ def policy_from_decisions(
 
 def build_policy(
     bf: HazardTable,
-    w4: HazardTable,
+    w4: Any,
     tpot: TpotSource,
     grid: PolicyGrid,
     slope: float,
@@ -171,11 +212,18 @@ def build_policy(
     cache: dict[str, np.ndarray] | None = None,
     extra_calibration: dict[str, Any] | None = None,
     w4_token_penalty: float = 0.0,
+    unconditional: bool = False,
+    min_switch_frontier: int = 0,
 ) -> tuple[dict[str, Any], int]:
     """Run the global search and return ``(policy_json, switch_states)``."""
     if cache is None:
         cache = make_tpot_cache(grid, tpot)
-    decisions = build_decisions(bf, w4, cache, grid, slope, w4_token_penalty=w4_token_penalty)
+    decisions = build_decisions(bf, w4, cache, grid, slope, w4_token_penalty=w4_token_penalty,
+                                min_switch_frontier=min_switch_frontier)
+    if unconditional:
+        # ablation: the switch frontier chosen at the rollout start for the full batch is used in every cell, i.e. no
+        # re-conditioning of the survival lines on the current frontier or live count
+        decisions = np.broadcast_to(decisions[0:1, :, grid.batch - 1 : grid.batch], decisions.shape).copy()
     if description is None:
         description = f"B{grid.batch} cap{grid.cap // 1024}K model-specific EMA future-frontier global full-cost lookup"
     calibration = {
@@ -188,6 +236,8 @@ def build_policy(
         calibration.update(extra_calibration)
     policy = policy_from_decisions(decisions, grid, description=description, calibration=calibration, slope=slope)
     policy["offline_cost_model"]["w4_token_penalty_seconds"] = float(w4_token_penalty)
+    policy["offline_cost_model"]["unconditional"] = bool(unconditional)
+    policy["offline_cost_model"]["min_switch_frontier"] = int(min_switch_frontier)
     return policy, int(np.count_nonzero(decisions))
 
 

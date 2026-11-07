@@ -10,12 +10,17 @@
 # the runner is killed and the recipe exits 1 (the rollout must never continue on a stale policy).
 #
 # Usage:  RUN_DIR=... MODEL_KEY=... INITIAL_BATCH=64 RESPONSE_CAP=24576 TOTAL_STEPS=30 \
-#           BF_TRACE=<bf16 baseline trace> W4_TRACE=<w4 baseline trace> HEATMAP=<heatmap.json> \
+#           BF_TRACE=<bf16 baseline trace> W4_CONT_TRACE=<tail-W4 continuation trace> [W4_TRACE=<w4 baseline>] HEATMAP=<heatmap.json> \
 #           [DOWNSTREAM_SLOPE=0] [EMA_ALPHA=0.2] [RUNNER=rollout_only|full_step] recipes/continuous_ema.sh [overrides...]
 # INITIAL_BATCH is the single batch knob: the watcher gets --batch INITIAL_BATCH and both runners get
-# TRAIN_BATCH_SIZE = INITIAL_BATCH / ROLLOUT_N (ROLLOUT_N default 4; INITIAL_BATCH must be divisible). A
+# TRAIN_BATCH_SIZE = INITIAL_BATCH * DP_SIZE / ROLLOUT_N (ROLLOUT_N default 4; INITIAL_BATCH must be divisible). A
 # TRAIN_BATCH_SIZE that disagrees is refused (the watcher would count steps in a different cohort size
 # than the trainer submits).
+# DP_SIZE (default 1) runs DP_SIZE data-parallel trainer ranks and vLLM replicas on DP_SIZE GPUs: every
+# replica serves its own INITIAL_BATCH requests per step (verl assigns them round-robin), the watcher
+# counts steps and learns from replica 0's trace (other replicas' cohorts carry request ids it cannot
+# resolve and are skipped), and every replica reloads the same policy. trainer.balance_batch is turned
+# on so the trainer ranks split the tokens evenly.
 # The watcher is the C6 CLI `python -m verl.experimental.precision_scheduler.cli watch-ema`; WATCHER_CMD
 # overrides the whole command (tests use a stub), RUNNER_CMD overrides the runner command.
 # DRY_RUN=1 prints the watcher command line and the runner's override list without launching anything.
@@ -29,7 +34,9 @@ batch="${INITIAL_BATCH:-64}"
 rollout_n="${ROLLOUT_N:-4}"
 [[ "${batch}" =~ ^[0-9]+$ && "${rollout_n}" =~ ^[0-9]+$ && "${rollout_n}" -gt 0 ]] || ps_die "INITIAL_BATCH / ROLLOUT_N must be positive integers"
 (( batch % rollout_n == 0 )) || ps_die "INITIAL_BATCH=${batch} is not divisible by ROLLOUT_N=${rollout_n}"
-train_batch_size=$((batch / rollout_n))
+dp_size="${DP_SIZE:-1}"
+[[ "${dp_size}" =~ ^[0-9]+$ && "${dp_size}" -gt 0 ]] || ps_die "DP_SIZE must be a positive integer"
+train_batch_size=$((batch * dp_size / rollout_n))
 if [[ -n "${TRAIN_BATCH_SIZE:-}" && "${TRAIN_BATCH_SIZE}" != "${train_batch_size}" ]]; then
   ps_die "TRAIN_BATCH_SIZE=${TRAIN_BATCH_SIZE} disagrees with INITIAL_BATCH=${batch} / ROLLOUT_N=${rollout_n} = ${train_batch_size}"
 fi
@@ -42,12 +49,24 @@ if [[ -n "${WATCHER_CMD:-}" ]]; then
   read -r -a watcher <<<"${WATCHER_CMD}"
 else
   : "${BF_TRACE:?set BF_TRACE (pure-BF16 baseline request-lifetime trace)}"
-  : "${W4_TRACE:?set W4_TRACE (pure-W4 baseline request-lifetime trace)}"
   : "${HEATMAP:?set HEATMAP (profiler heatmap.json)}"
+  # Second calibration path: W4_CONT_TRACE (calibrate_tail_w4.sh: one W4 group per cut) and/or the legacy
+  # W4_TRACE (pure-W4 baseline = the cut-0 group). At least one is required.
+  [[ -n "${W4_CONT_TRACE:-}" || -n "${W4_TRACE:-}" ]] || ps_die "set W4_CONT_TRACE (tail-W4 continuation trace) and/or W4_TRACE (pure-W4 baseline trace)"
   watcher=("${PS_PYTHON}" -m verl.experimental.precision_scheduler.cli watch-ema
     --batch "${batch}" --cap "${cap}" --run-dir "${RUN_DIR}" --policy "${policy_path}" --steps "${steps}"
-    --bf-trace "${BF_TRACE}" --w4-trace "${W4_TRACE}" --heatmap "${HEATMAP}"
-    --alpha "${EMA_ALPHA:-0.2}" --downstream-slope "${DOWNSTREAM_SLOPE:-0}")
+    --bf-trace "${BF_TRACE}" --heatmap "${HEATMAP}"
+    --update "${EMA_UPDATE:-weighted}" --alpha "${EMA_ALPHA:-0.2}" --prior-weight "${EMA_PRIOR_WEIGHT:-32}"
+    --alpha-min "${EMA_ALPHA_MIN:-0.05}" --max-step-tokens "${EMA_MAX_STEP_TOKENS:-2000}" --rho "${EMA_RHO:-0.9}" --w4-share-tokens "${EMA_W4_SHARE_TOKENS:-0}"
+    --downstream-slope "${DOWNSTREAM_SLOPE:-0}")
+  # Online BF16 line (same weighted update as the W4 groups; off by default, see online_ema.py caveat).
+  [[ "${EMA_BF16_ONLINE:-0}" == "1" ]] && watcher+=(--bf16-online)
+  [[ -n "${EMA_BF16_PRIOR_WEIGHT:-}" ]] && watcher+=(--bf16-prior-weight "${EMA_BF16_PRIOR_WEIGHT}")
+  [[ "${EMA_BF16_PROBE_EVERY:-0}" != "0" ]] && watcher+=(--bf16-probe-every "${EMA_BF16_PROBE_EVERY}")
+  [[ -n "${W4_CONT_TRACE:-}" ]] && watcher+=(--w4-cont-trace "${W4_CONT_TRACE}")
+  [[ -n "${W4_MIN_CUT:-}" ]] && watcher+=(--w4-min-cut "${W4_MIN_CUT}")
+  [[ "${EMA_UNCONDITIONAL:-0}" == "1" ]] && watcher+=(--unconditional)
+  [[ -n "${W4_TRACE:-}" ]] && watcher+=(--w4-trace "${W4_TRACE}")
   if [[ -n "${WATCHER_EXTRA_ARGS:-}" ]]; then read -r -a extra <<<"${WATCHER_EXTRA_ARGS}"; watcher+=("${extra[@]}"); fi
 fi
 
@@ -58,8 +77,14 @@ runner_env=(RUN_DIR="${RUN_DIR}" INITIAL_BATCH="${batch}" TRAIN_BATCH_SIZE="${tr
 runner_overrides=(
   "${ps}.reload_policy_each_rollout=true"
   "${ps}.policy_barrier_timeout_s=${POLICY_BARRIER_TIMEOUT_S:-600}"
-  "$@"
 )
+if (( dp_size > 1 )); then
+  runner_overrides+=("trainer.n_gpus_per_node=${dp_size}" "trainer.balance_batch=True")
+  if [[ "${TRAINER:-megatron}" == "fsdp2" ]]; then
+    runner_overrides+=("actor_rollout_ref.actor.fsdp_config.fsdp_size=${dp_size}" "actor_rollout_ref.ref.fsdp_config.fsdp_size=${dp_size}")
+  fi
+fi
+runner_overrides+=("$@")
 if [[ -n "${RUNNER_CMD:-}" ]]; then
   read -r -a runner_cmd <<<"${RUNNER_CMD}"
 else
