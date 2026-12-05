@@ -117,6 +117,35 @@ def apply_kl_penalty(data: DataProto, kl_ctrl: core_algos.AdaptiveKLController, 
     return data, metrics
 
 
+def dump_token_logprobs(batch: DataProto, dump_dir: str, step: int) -> str | None:
+    """Write <dump_dir>/token_logprobs/<step>.jsonl.gz: per response, the valid-token slices of
+    rollout_log_probs (inference engine) and old_log_probs (trainer recompute), plus request_id so
+    rows join to switch_observations.jsonl (entry_output_tokens marks the BF16->W4 boundary).
+    Read-only on the batch; returns the path, or None when either log-prob tensor is absent."""
+    import gzip
+
+    keys = batch.batch.keys()
+    if "rollout_log_probs" not in keys or "old_log_probs" not in keys:
+        return None
+    mask = batch.batch["response_mask"].bool().cpu()
+    rollout = batch.batch["rollout_log_probs"].float().cpu()
+    trainer = batch.batch["old_log_probs"].float().cpu()
+    rids = batch.non_tensor_batch.get("request_id")
+    out_dir = os.path.join(dump_dir, "token_logprobs")
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"{step}.jsonl.gz")
+    with gzip.open(path, "wt") as fh:
+        for i in range(mask.shape[0]):
+            m = mask[i]
+            fh.write(json.dumps({
+                "step": step, "row": i,
+                "request_id": None if rids is None else str(rids[i]),
+                "rollout_log_probs": rollout[i][m].tolist(),
+                "old_log_probs": trainer[i][m].tolist(),
+            }) + "\n")
+    return path
+
+
 def compute_response_mask(data: DataProto):
     """Compute the attention mask for the response part of the sequence.
 
@@ -544,6 +573,10 @@ class RayPPOTrainer:
                 reward_extra_infos_dict=reward_extra_infos_to_dump,
                 dump_path=rollout_data_dir,
             )
+            # Opt-in (PS_DUMP_TOKEN_LOGPROBS=1): per-token rollout vs. trainer log-probs, so the
+            # rollout/training mismatch can be split by precision segment offline. Data only.
+            if os.environ.get("PS_DUMP_TOKEN_LOGPROBS") == "1":
+                dump_token_logprobs(batch, rollout_data_dir, self.global_steps)
 
     def _maybe_log_val_generations(self, inputs, outputs, scores):
         """Log a table of validation samples to the configured logger (wandb or swanlab)"""

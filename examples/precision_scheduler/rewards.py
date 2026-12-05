@@ -99,6 +99,11 @@ def compute_score(
         accuracy, has_answer_tag = bigmath_accuracy(solution_str, ground_truth)
         format_reward = FORMAT_BONUS if has_answer_tag and "</think>" in solution_str.lower() else 0.0
         return {"score": accuracy + format_reward, "accuracy": accuracy, "format": format_reward}
+    if data_source == "math_verify":  # rebuttal E6 / rollout e2e (Eurus, MATH-500): \boxed{} via math_verify
+        from verl.utils.reward_score.math_verify import compute_score as verify_math
+
+        score = float(verify_math(solution_str, ground_truth))
+        return {"score": score, "accuracy": score}
     if data_source.startswith(EOS_HAZARD_PREFIX):
         score = substring_accuracy(solution_str, ground_truth)
         return {"score": score, "accuracy": score}
