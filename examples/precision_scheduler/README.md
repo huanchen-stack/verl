@@ -65,7 +65,6 @@ python examples/precision_scheduler/data/prepare_bigmath.py splits --output-dir 
     --seed 20260825 --min-solve-rate 0.015625 --max-solve-rate 0.015625 --sources olympiads,aops_forum,amc_aime,harp,omnimath
 # BigMath learnability bands (2/64..10/64 etc.)
 python examples/precision_scheduler/data/prepare_bigmath.py learnability --output-dir /data/huanchen/ps_data/bigmath_band_2_10 --band 2 10
-    --out /data/huanchen/ps_data/eos/qwen3_5_4b/gsm8k --tokenizer $Q --enable-thinking --dataset gsm8k --rows 0:64
 ```
 
 ## Policies
@@ -161,7 +160,7 @@ python examples/precision_scheduler/long_run/summarize_runs.py --runs $ROOT --gl
 | Test | Tier | What |
 |---|---|---|
 | `tests/precision_scheduler/test_recipes_on_cpu.py` | unit + golden | DRY_RUN override lists of every recipe compose on `ppo_trainer` and validate; per-policy `precision_scheduler` block; every overlay; no env exports; `continuous_ema.sh` fail-closed with stubs; archived `run_config.json` fixture |
-| `tests/precision_scheduler/test_data_prep_golden.py` | golden | GSM8K (50-row committed fixture; full archive), BigMath sha256 manifests, EOS render sha256 / materialize row ids |
+| `tests/precision_scheduler/test_data_prep_golden.py` | golden | GSM8K (50-row committed fixture; full archive), BigMath sha256 manifests |
 | `tests/precision_scheduler/test_rewards_and_summaries_golden.py` | unit + golden | reward cases; re-scoring of archived dumps; summarizer vs archived `efficiency_summary.json` |
 | `tests/precision_scheduler/gpu/test_recipes_gpu_smoke.py` | gpu-smoke | 2-step rollout-only; 1 full step + initial checkpoint + evaluator |
 | `tests/special_e2e/precision_scheduler/` | gpu-smoke (C8) | one rollout-only step; its validator delegates to `tools/validate_rollout_run.py` |
