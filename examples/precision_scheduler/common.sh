@@ -18,6 +18,8 @@
 #   REWARD_FN          custom reward file (default examples/precision_scheduler/rewards.py)
 #   EXPERIMENT_NAME    trainer.experiment_name (default <model>_<policy kind>, see ps_resolve_policy; it names the
 #                      FileLogger file metrics/<project>/<experiment>.jsonl, so only [A-Za-z0-9_.-] is accepted)
+#   LORA_FAST_PATH     false turns the fused LoRA fast path and the dual stream off for the W4 kinds (ablation;
+#                      default true, the archived final recipe)
 #   VALIDATE_SHADOW    0 disables precision_scheduler.validate_shadow for the W4 kinds (default on: the INT4
 #                      shadow is checked against its checkpoint at load; a dummy-loaded shadow fails there
 #                      instead of showing up as garbage generations seven minutes later)
@@ -99,8 +101,8 @@ ps_resolve_policy() {
   PS_POLICY_OVERRIDES+=(
     "${ps}.enable=true"
     "${ps}.policy='${spec}'"
-    "${ps}.lora_fast_path=true"
-    "${ps}.lora_dual_stream=true"
+    "${ps}.lora_fast_path=${LORA_FAST_PATH:-true}"
+    "${ps}.lora_dual_stream=${LORA_FAST_PATH:-true}"
     "${ps}.bf16_layers=none"
     "${ps}.reprefill=false"
     "${ps}.validate_lifecycle=true"
