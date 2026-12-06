@@ -21,13 +21,11 @@ exports and what the decision-13 launcher `run_gpu.sh` sets (`CUDA_VISIBLE_DEVIC
 | `recipes/continuous_ema.sh` | online EMA policy: C6 `watch-ema` sidecar + runner with `reload_policy_each_rollout=true`, fail-closed; `DP_SIZE` runs that many trainer ranks and vLLM replicas on as many GPUs |
 | `recipes/train_replay.sh` | rollout-free RL steps for timing the trainer: recorded responses replayed through old-log-prob / ref / update (`ReplayAgentLoop`), `LAYOUT=megatron_tp\|megatron_dp\|fsdp_dp` on `N_GPUS` |
 | `analysis/build_replay.py` | extracts the recorded responses of a traced run (`trainer.stable_sample_uid=true`, `request_trace_log_tokens=true`) into the replay file `train_replay.sh` reads |
-| `analysis/eval_cohort_routing.py` | held-out score of the W4 continuation prediction under the cohort-routing rules (2026-09-25 fix, neighbour sharing) on recorded clock runs |
 | `long_run/train_arm.sh` | one 100-step arm: periodic checkpoints, shared step-0 LoRA, resume-from-latest, bounded attempts, `events.log` |
 | `long_run/evaluate_lora_patch.py` | deterministic held-out evaluator (greedy, fixed seed, Wilson 95% CI); exports a PEFT adapter from an FSDP checkpoint |
 | `long_run/summarize_runs.py` | timing aggregates over a warm-up-excluded window + per-step reward curves (archived schema) |
 | `data/prepare_gsm8k.py` | GSM8K parquet (QeRL export or HF), slices and disjoint seeded sets, token stats |
 | `data/prepare_bigmath.py` | Big-Math difficulty-band splits (`splits`, `learnability`) with sha256 manifests |
-| `data/prepare_eos_workloads.py` | 8-workload pipeline `source -> render -> materialize` with sha256 manifests |
 | `rewards.py` | one `compute_score` dispatching on `data_source` |
 | `models/*.yaml` | per-model overlays (C9): checkpoint pair, LoRA targets, thinking flag, model-specific knobs |
 | `../../tools/precision_scheduling/policies/build_static_policy.py` | static baseline policies (C4; frontier / live_threshold / forced_switch) |
@@ -50,7 +48,6 @@ Every GPU command runs under `scripts/precision_scheduler/env/run_gpu.sh --gpus 
 Default `DATA_DIR` is `$PS_DATA_ROOT/gsm8k_messages_2048`; `PS_DATA_ROOT` has no default (export it, e.g.
 `/data/huanchen/ps_data` on the measurement host, or set `DATA_DIR`). Nothing under it is committed;
 regenerate with the commands below. The prep scripts default to the local hub snapshots under
-`/data/huggingface/hub` (`prepare_bigmath.py --source`, `prepare_eos_workloads.py --hub-root`), override
 them on another host:
 
 ```bash
@@ -68,10 +65,6 @@ python examples/precision_scheduler/data/prepare_bigmath.py splits --output-dir 
     --seed 20260825 --min-solve-rate 0.015625 --max-solve-rate 0.015625 --sources olympiads,aops_forum,amc_aime,harp,omnimath
 # BigMath learnability bands (2/64..10/64 etc.)
 python examples/precision_scheduler/data/prepare_bigmath.py learnability --output-dir /data/huanchen/ps_data/bigmath_band_2_10 --band 2 10
-# EOS workloads (needs the HF hub for `source`)
-python examples/precision_scheduler/data/prepare_eos_workloads.py source --out /data/huanchen/ps_data/eos/datasets --datasets gsm8k math500
-python examples/precision_scheduler/data/prepare_eos_workloads.py render --source .../datasets/gsm8k.jsonl --out .../rendered/qwen3_5_4b/gsm8k.jsonl --tokenizer $Q --enable-thinking
-python examples/precision_scheduler/data/prepare_eos_workloads.py materialize --source .../datasets/gsm8k.jsonl --rendered .../rendered/qwen3_5_4b/gsm8k.jsonl \
     --out /data/huanchen/ps_data/eos/qwen3_5_4b/gsm8k --tokenizer $Q --enable-thinking --dataset gsm8k --rows 0:64
 ```
 

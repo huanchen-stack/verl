@@ -55,7 +55,7 @@ POLICIES = {
     "tail_t8": {"enable": True, "policy": "fixed_threshold:8"},
     "fixed_k8000": {"enable": True, "policy": "fixed_frontier:8000"},
 }
-MODELS = ("qwen3_5_4b", "qwen3_5_9b", "phi4_mini_reasoning", "gemma4_e2b")
+MODELS = ("qwen3_5_4b", "qwen3_5_9b", "phi4_mini_reasoning")
 
 
 def dry_run(script: Path, tmp_path: Path, env_extra: dict[str, str], *args: str) -> tuple[list[str], str]:
@@ -151,18 +151,13 @@ def test_recipe_dry_run_composes(recipe, policy, trainer, tmp_path):
 
 @pytest.mark.parametrize("model_key", MODELS)
 def test_every_model_overlay_composes_with_the_driver(model_key, tmp_path):
-    # Gemma4 has no Megatron-Bridge mapping on this branch and composes only under fsdp2 (CPU test only).
-    trainer = "fsdp2" if model_key == "gemma4_e2b" else "megatron"
-    overrides, _ = dry_run(RECIPES["full_step"], tmp_path, {"POLICY": "tail_t8", "MODEL_KEY": model_key, "TRAINER": trainer})
+    overrides, _ = dry_run(RECIPES["full_step"], tmp_path, {"POLICY": "tail_t8", "MODEL_KEY": model_key, "TRAINER": "megatron"})
     cfg = compose_overrides(overrides)
     rollout = omega_conf_to_dataclass(cfg.actor_rollout_ref.rollout)
     model = omega_conf_to_dataclass(cfg.actor_rollout_ref.model)
     assert rollout.precision_scheduler.int4_model
     if model_key == "phi4_mini_reasoning":
         assert rollout.load_format == "auto" and "qkv_proj" in model.target_modules
-    if model_key == "gemma4_e2b":
-        assert model.gemma4_dense_ffpa is True and model.exclude_modules
-        assert rollout.precision_scheduler.int4_modules == "mlp_only"
 
 
 def test_policy_json_and_local_paths(tmp_path):

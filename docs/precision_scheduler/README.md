@@ -1,5 +1,7 @@
 # Rollout precision scheduler: documentation index
 
+> **tailw4-release branch:** these are the design notes written during development. Exploratory pieces they mention (Gemma-4, Nemotron, Phi-4-reasoning 14B, NVFP4, the re-prefill NLL study, EOS workloads, PRO 6000 env, dated RUN_* reports) were removed from this branch; they remain on `rollout-precision-scheduler-clean`.
+
 Clean re-implementation of the Tail-W4 / precision-scheduling work (dual-precision rollout with
 scheduler-side BF16 to INT4 switching for long-tail responses) as tested, default-off branches in
 two repositories.

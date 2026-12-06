@@ -19,8 +19,6 @@
   reproduced (skipped when the archive is absent).
 * BigMath: the hardmath ``olympiad_exact1_full`` split manifest (sha256 of every parquet) and the
   bf16-learnability band manifests (skipped when the HF snapshot / archive is absent).
-* EOS workloads: the archived per-dataset JSONL sha256, the rendered-prompt sha256 for three models and
-  the materialized row ids (skipped when absent; ``source`` needs the HF hub and is marked slow).
 """
 
 from __future__ import annotations
@@ -42,8 +40,6 @@ TEMPORAL_GUARD = ARCHIVE / "temporal_guard_120" / "datasets" / "manifest.json"
 QWEN35_4B = Path("/data/huggingface/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a")
 HARDMATH = ARCHIVE / "hardmath_lora_accuracy_100step_20260825"
 LEARNABILITY = ARCHIVE / "bf16_learnability_search_20260904"
-EOS = ARCHIVE / "eos_hazard_extensibility"
-EOS_FULLSTEP = ARCHIVE / "eos_hazard_fullstep_b64_cap16k"
 BIGMATH_SNAPSHOT = Path(
     "/data/huggingface/hub/datasets--open-r1--Big-Math-RL-Verified-Processed/snapshots/"
     "c79efbb6d3b75e3a2bcc27a5c569119918132345/level_3_4_5/train-00000-of-00001.parquet"
@@ -221,73 +217,3 @@ def test_prepare_bigmath_reproduces_learnability_manifests(tmp_path, band):
         assert result[split]["sha256"] == manifest[split]["sha256"], (band, split)
         assert result[split]["rows"] == manifest[split]["rows"]
     assert result["difficulty_proxy"] == manifest["difficulty_proxy"]
-
-
-# --- EOS workloads --------------------------------------------------------------------------------
-
-EOS_MODELS = {"qwen35_9b": "qwen3_5_9b", "qwen35_4b": "qwen3_5_4b", "phi4_mini_reasoning": "phi4_mini_reasoning"}
-
-
-def _eos_manifest(name: str) -> dict:
-    path = EOS / "manifests" / name
-    if not path.exists():
-        pytest.skip(f"archive absent: {path}")
-    return json.loads(path.read_text())
-
-
-@pytest.mark.parametrize("dataset", ("gsm8k", "math500", "bigmath_hard"))
-def test_eos_render_reproduces_archived_prompt_sha(tmp_path, dataset):
-    rendered = _eos_manifest("rendered_prompts.json")["rendered"]
-    models = json.loads((EOS / "manifests" / "resolved_models.json").read_text())["models"]
-    prep = _load("prepare_eos_workloads")
-    source = EOS / "datasets" / f"{dataset}.jsonl"
-    if not source.exists():
-        pytest.skip("archived source jsonl absent")
-    for archived_key in ("qwen35_4b", "phi4_mini_reasoning"):
-        model = models[archived_key]
-        if not Path(model["bf16_path"]).exists():
-            pytest.skip(f"snapshot absent for {archived_key}")
-        out = tmp_path / archived_key / f"{dataset}.jsonl"
-        info = prep.render_dataset(
-            source, out, tokenizer_path=model["bf16_path"], enable_thinking=bool(model.get("enable_thinking"))
-        )
-        assert info["sha256"] == rendered[archived_key][dataset]["sha256"], (archived_key, dataset)
-        assert info["prompt_token_max"] == rendered[archived_key][dataset]["prompt_token_max"]
-
-
-def test_eos_materialize_reproduces_archived_row_ids(tmp_path):
-    manifest_path = EOS_FULLSTEP / "data" / "qwen35_4b" / "gsm8k" / "manifest.json"
-    if not manifest_path.exists() or not (EOS / "datasets" / "gsm8k.jsonl").exists():
-        pytest.skip("archive absent")
-    models = json.loads((EOS / "manifests" / "resolved_models.json").read_text())["models"]
-    model = models["qwen35_4b"]
-    if not Path(model["bf16_path"]).exists():
-        pytest.skip("snapshot absent")
-    golden = json.loads(manifest_path.read_text())
-    prep = _load("prepare_eos_workloads")
-    result = prep.materialize(
-        source=EOS / "datasets" / "gsm8k.jsonl",
-        rendered=Path(golden["rendered_prompt_source"]),
-        output_dir=tmp_path / "gsm8k",
-        tokenizer_path=model["bf16_path"],
-        enable_thinking=bool(model.get("enable_thinking")),
-        rows="0:64",
-        test_rows=16,
-        dataset="gsm8k",
-    )
-    assert result["row_ids"] == golden["row_ids"]
-    assert result["rows"] == golden["rows"] == 64
-    import pandas as pd
-
-    frame = pd.read_parquet(tmp_path / "gsm8k" / "train.parquet")
-    assert list(frame["data_source"].unique()) == ["openai/gsm8k"]
-    assert frame.iloc[0]["reward_model"]["ground_truth"].isdigit()
-
-
-@pytest.mark.skipif(os.environ.get("PS_RUN_SLOW") != "1", reason="needs the HF hub; PS_RUN_SLOW=1")
-def test_eos_source_reproduces_archived_dataset_sha(tmp_path):
-    datasets = _eos_manifest("datasets.json")["datasets"]
-    prep = _load("prepare_eos_workloads")
-    for name in ("gsm8k", "math500"):
-        info = prep.source_dataset(name, tmp_path / f"{name}.jsonl", seed=20260902, needed=96)
-        assert info["sha256"] == datasets[name]["sha256"], name

@@ -26,7 +26,7 @@ from verl.workers.config.model import HFModelConfig
 REPO = Path(__file__).resolve().parents[2]
 OVERLAY_DIR = REPO / "examples" / "precision_scheduler" / "models"
 OVERLAYS = sorted(OVERLAY_DIR.glob("*.yaml"))
-EXPECTED = {"gemma4_e2b", "nemotron_h", "phi4_mini_reasoning", "qwen3_5_4b", "qwen3_5_9b"}
+EXPECTED = {"phi4_mini_reasoning", "qwen3_5_4b", "qwen3_5_9b"}
 
 # Keys of actor_rollout_ref.rollout.precision_scheduler (docs/precision_scheduler/config.md).
 PRECISION_SCHEDULER_KEYS = {
@@ -136,17 +136,7 @@ def test_phi4_uses_auto_load_format_and_fused_targets():
     assert set(cfg.actor_rollout_ref.model.target_modules) == {"qkv_proj", "o_proj", "gate_up_proj", "down_proj"}
 
 
-def test_gemma4_overlay_selects_dense_ffpa_and_padded_path():
-    cfg = OmegaConf.load(OVERLAY_DIR / "gemma4_e2b.yaml")
-    assert cfg.actor_rollout_ref.model.gemma4_dense_ffpa is True
-    assert cfg.actor_rollout_ref.model.use_remove_padding is False
-    assert cfg.actor_rollout_ref.actor.entropy_from_logits_with_chunking is True
-    assert cfg.actor_rollout_ref.rollout.precision_scheduler.int4_modules == "mlp_only"
-    assert cfg.actor_rollout_ref.model.exclude_modules.startswith("^model")
-
-
-def test_other_overlays_keep_flash_attention_defaults():
-    for stem in ("qwen3_5_9b", "qwen3_5_4b", "phi4_mini_reasoning", "nemotron_h"):
+def test_overlays_keep_flash_attention_defaults():
+    for stem in ("qwen3_5_9b", "qwen3_5_4b", "phi4_mini_reasoning"):
         cfg = OmegaConf.load(OVERLAY_DIR / f"{stem}.yaml")
-        assert "gemma4_dense_ffpa" not in cfg.actor_rollout_ref.model
         assert cfg.actor_rollout_ref.model.use_remove_padding is True

@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -44,9 +45,17 @@ SYSTEM_PROMPT = (
     "Solve the following math problem step by step. Enclose the reasoning in "
     "<think>...</think> and the final answer in <answer>...</answer>."
 )
-DEFAULT_SOURCE = (
-    "/data/huggingface/hub/datasets--open-r1--Big-Math-RL-Verified-Processed/snapshots/"
-    "c79efbb6d3b75e3a2bcc27a5c569119918132345/level_3_4_5/train-00000-of-00001.parquet"
+# The pinned Big-Math snapshot inside the local HF hub cache ($HF_HUB_CACHE, else $HF_HOME/hub, else
+# ~/.cache/huggingface/hub). Fetch it once with
+#   huggingface-cli download open-r1/Big-Math-RL-Verified-Processed --repo-type dataset \
+#       --revision c79efbb6d3b75e3a2bcc27a5c569119918132345 --include 'level_3_4_5/*'
+_HF_HUB = os.environ.get("HF_HUB_CACHE") or os.path.join(
+    os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub"
+)
+DEFAULT_SOURCE = os.path.join(
+    _HF_HUB,
+    "datasets--open-r1--Big-Math-RL-Verified-Processed/snapshots/"
+    "c79efbb6d3b75e3a2bcc27a5c569119918132345/level_3_4_5/train-00000-of-00001.parquet",
 )
 # Applied to the end of the prompt so that an earlier worked example cannot make an incomplete
 # trailing problem pass the completeness filter (learnability builder).

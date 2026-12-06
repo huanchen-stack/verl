@@ -288,18 +288,11 @@ class FSDPEngine(BaseEngine):
             if self.model_config.model_type == "language_model":
                 auto_class = get_hf_auto_model_class(hf_config=self.model_config.hf_config)
 
-                # Per-model checkpoint key remapping (e.g. gemma4_unified stores the
-                # text decoder under model.language_model.*); None for other models.
-                checkpoint_key_mapping = getattr(self.model_config.hf_config, "_verl_checkpoint_key_mapping", None)
-                from_pretrained_kwargs = {}
-                if checkpoint_key_mapping is not None:
-                    from_pretrained_kwargs["key_mapping"] = checkpoint_key_mapping
                 module = auto_class.from_pretrained(
                     pretrained_model_name_or_path=self.model_config.local_path,
                     torch_dtype=torch_dtype,
                     config=self.model_config.hf_config,
                     trust_remote_code=self.model_config.trust_remote_code,
-                    **from_pretrained_kwargs,
                 )
 
                 # Strip sub-modules listed in _verl_strip_modules (e.g.
@@ -349,7 +342,6 @@ class FSDPEngine(BaseEngine):
                 ulysses_sp_size=self.ulysses_sequence_parallel_size,
                 use_fused_kernels=use_fused_kernels,
                 fused_kernels_backend=fused_kernels_backend,
-                gemma4_dense_ffpa=self.model_config.gemma4_dense_ffpa,
             )
 
             # some parameters may not in torch_dtype

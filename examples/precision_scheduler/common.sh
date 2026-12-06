@@ -9,7 +9,7 @@
 #
 # Recipe interface (shell variables read by the helpers; every one has a default except RUN_DIR):
 #   RUN_DIR            run directory (metrics/ logs/ checkpoints/ rollouts/ traces/, markers, driver.log)
-#   MODEL_KEY          overlay name under models/ (qwen3_5_4b, qwen3_5_9b, phi4_mini_reasoning, gemma4_e2b, nemotron_h)
+#   MODEL_KEY          overlay name under models/ (qwen3_5_4b, qwen3_5_9b, phi4_mini_reasoning)
 #   MODEL_PATH         optional local snapshot overriding actor_rollout_ref.model.path (default: overlay HF id)
 #   INT4_MODEL_PATH    optional local snapshot overriding rollout.precision_scheduler.int4_model
 #   POLICY             bf16 | full_w4 | tail_t<N> | fixed_k<K> | <path to a policy JSON>   (default bf16)
