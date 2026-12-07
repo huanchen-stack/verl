@@ -119,6 +119,14 @@ ps_resolve_policy() {
 
 # ps_common_overrides -> fills PS_COMMON_OVERRIDES: model overlay, data, reward, tracing,
 # host isolation, logging and run-dir layout. Shared by every driver.
+# Ray CPU budget: ~8 CPUs go to placement groups that do not scale with GPUs (agent/reward loop) plus 3 per GPU
+# worker; 12 was enough for one GPU but left a 2-GPU worker group pending forever. Capped by the machine.
+ps_default_ray_cpus() {
+  local n; n=$(echo "${CUDA_VISIBLE_DEVICES:-0}" | tr ',' '\n' | grep -c .)
+  local want=$(( 12 + 6 * (n > 1 ? n - 1 : 0) + 4 )); local have; have=$(nproc)
+  echo $(( want < have ? want : have ))
+}
+
 ps_common_overrides() {
   local model_key="${MODEL_KEY:-qwen3_5_4b}"
   local overlay="${PS_EXAMPLES_DIR}/models/${model_key}.yaml"
@@ -157,7 +165,7 @@ ps_common_overrides() {
     "trainer.nnodes=1"
     "trainer.default_local_dir=${RUN_DIR}/checkpoints"
     "trainer.rollout_data_dir=${RUN_DIR}/rollouts"
-    "ray_kwargs.ray_init.num_cpus=${RAY_NUM_CPUS:-12}"
+    "ray_kwargs.ray_init.num_cpus=${RAY_NUM_CPUS:-$(ps_default_ray_cpus)}"
     "ray_kwargs.ray_init.include_dashboard=False"
     "ray_kwargs.ray_init._temp_dir=${ray_tmp}"
   )
