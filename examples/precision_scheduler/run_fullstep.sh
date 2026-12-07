@@ -52,6 +52,16 @@ use_fused_kernels="${USE_FUSED_KERNELS:-true}"
 use_dynamic_bsz="${USE_DYNAMIC_BSZ:-true}"
 gradient_checkpointing="${GRADIENT_CHECKPOINTING:-true}"
 actor_param_offload="${ACTOR_PARAM_OFFLOAD:-false}"
+# fsdp2 attention: flash_attention_2 + padding removal when the flash-attn package is installed, otherwise PyTorch sdpa
+# on padded batches (no compiled extension needed). FSDP_ATTN=flash|sdpa forces one.
+if [[ -z "${FSDP_ATTN:-}" ]]; then
+  if "${PS_PYTHON:-${PYTHON_BIN:-python3}}" -c "import flash_attn" >/dev/null 2>&1; then FSDP_ATTN=flash; else FSDP_ATTN=sdpa; fi
+fi
+case "${FSDP_ATTN}" in
+  flash) fsdp_attn_impl=flash_attention_2; fsdp_remove_padding=true ;;
+  sdpa)  fsdp_attn_impl=sdpa; fsdp_remove_padding=false ;;
+  *) echo "FSDP_ATTN must be flash or sdpa (got '${FSDP_ATTN}')" >&2; exit 2 ;;
+esac
 calculate_log_probs="${CALCULATE_LOG_PROBS:-True}"
 actor_micro_batch_size="${ACTOR_MICRO_BATCH_SIZE:-1}"
 logprob_micro_batch_size="${LOGPROB_MICRO_BATCH_SIZE:-1}"
@@ -95,6 +105,8 @@ case "${trainer_engine}" in
     trainer_overrides=(
       "actor_rollout_ref.model.enable_gradient_checkpointing=${gradient_checkpointing}"
       actor_rollout_ref.actor.strategy=fsdp2
+      "+actor_rollout_ref.model.override_config.attn_implementation=${fsdp_attn_impl}"
+      "actor_rollout_ref.model.use_remove_padding=${fsdp_remove_padding}"
       actor_rollout_ref.actor.fsdp_config.fsdp_size=1 actor_rollout_ref.actor.fsdp_config.reshard_after_forward=True
       "actor_rollout_ref.actor.fsdp_config.param_offload=${actor_param_offload}"
       actor_rollout_ref.actor.fsdp_config.optimizer_offload=False
