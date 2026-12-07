@@ -20,6 +20,9 @@ for g in ${GPUS//,/ }; do
 done
 export CUDA_VISIBLE_DEVICES=$GPUS
 export RAY_TMPDIR=${RAY_TMPDIR:-/tmp/ray_$$}; mkdir -p "$RAY_TMPDIR"
+# Ray stops creating objects (and the trainer silently hangs) once the disk holding RAY_TMPDIR is >95% used, even
+# with plenty of GB left on a big disk. Our objects are small; only refuse when it is really full.
+export RAY_local_fs_capacity_threshold=${RAY_local_fs_capacity_threshold:-0.995}
 export PYTHONDONTWRITEBYTECODE=1
 setsid "$@" & CHILD=$!
 cleanup() {
