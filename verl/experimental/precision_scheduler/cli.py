@@ -278,6 +278,13 @@ def cmd_build_fixed_frontier(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rewind_run(args: argparse.Namespace) -> int:
+    from .resume import rewind_run
+
+    print(json.dumps(rewind_run(args.run_dir, args.step, args.batch, args.cohort_name)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m verl.experimental.precision_scheduler.cli", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -354,6 +361,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--capture-max-batch", type=int, default=32)
     p.add_argument("--output", type=Path, required=True)
     p.set_defaults(func=cmd_build_fixed_frontier)
+
+    p = sub.add_parser("rewind-run", help="cut an online run's traces/cohorts back to checkpoint STEP before a resume")
+    p.add_argument("--run-dir", type=Path, required=True)
+    p.add_argument("--step", type=int, required=True, help="last checkpointed training step")
+    p.add_argument("--batch", type=int, required=True, help="requests per rollout per replica (INITIAL_BATCH)")
+    p.add_argument("--cohort-name", default="switch_observations.jsonl")
+    p.set_defaults(func=cmd_rewind_run)
     return parser
 
 

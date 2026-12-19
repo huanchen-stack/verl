@@ -102,6 +102,21 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
   exit 0
 fi
 
+# Resume after preemption (ALLOW_RESUME=1 on a started run): rewind the watcher's inputs to the last
+# checkpoint k, continue vLLM's rollout index at k + 1, and let the trainer resume from global_step_k.
+# With no checkpoint yet, k = 0 and the run restarts from scratch with clean artefacts.
+if [[ "${ALLOW_RESUME:-0}" == "1" && -e "${RUN_DIR}/STARTED" && ! -e "${RUN_DIR}/COMPLETE" ]]; then
+  resume_step=0
+  if compgen -G "${RUN_DIR}/checkpoints/global_step_*" >/dev/null; then
+    resume_step="$(find "${RUN_DIR}/checkpoints" -maxdepth 1 -type d -name 'global_step_*' -printf '%f\n' | sed 's/^global_step_//' | sort -n | tail -1)"
+  fi
+  echo "continuous_ema: resuming ${RUN_DIR} from step ${resume_step}" >&2
+  "${PS_PYTHON}" -m verl.experimental.precision_scheduler.cli rewind-run --run-dir "${RUN_DIR}" --step "${resume_step}" --batch "${batch}"
+  export VLLM_DUAL_PRECISION_ROLLOUT_INDEX_START="${resume_step}"
+  runner_overrides+=("trainer.resume_mode=auto")
+  rm -f "${RUN_DIR}/FAILED"
+fi
+
 mkdir -p "${RUN_DIR}/traces" "${RUN_DIR}/logs"
 "${watcher[@]}" --initialize-only
 [[ -f "${policy_path}" ]] || ps_die "watcher --initialize-only did not write ${policy_path}"
