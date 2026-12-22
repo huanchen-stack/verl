@@ -107,9 +107,11 @@ fi
 # With no checkpoint yet, k = 0 and the run restarts from scratch with clean artefacts.
 if [[ "${ALLOW_RESUME:-0}" == "1" && -e "${RUN_DIR}/STARTED" && ! -e "${RUN_DIR}/COMPLETE" ]]; then
   resume_step=0
-  if compgen -G "${RUN_DIR}/checkpoints/global_step_*" >/dev/null; then
-    resume_step="$(find "${RUN_DIR}/checkpoints" -maxdepth 1 -type d -name 'global_step_*' -printf '%f\n' | sed 's/^global_step_//' | sort -n | tail -1)"
-  fi
+  # Read the trainer's own tracker, not the newest global_step_* directory: a job killed while saving leaves a
+  # partial directory that resume_mode=auto ignores, and the watcher must rewind to the step the trainer resumes from.
+  tracker="${RUN_DIR}/checkpoints/latest_checkpointed_iteration.txt"
+  if [[ -s "${tracker}" ]]; then resume_step="$(tr -d '[:space:]' <"${tracker}")"; fi
+  [[ "${resume_step}" =~ ^[0-9]+$ ]] || ps_die "unreadable checkpoint tracker ${tracker}: '${resume_step}'"
   echo "continuous_ema: resuming ${RUN_DIR} from step ${resume_step}" >&2
   "${PS_PYTHON}" -m verl.experimental.precision_scheduler.cli rewind-run --run-dir "${RUN_DIR}" --step "${resume_step}" --batch "${batch}"
   export VLLM_DUAL_PRECISION_ROLLOUT_INDEX_START="${resume_step}"
