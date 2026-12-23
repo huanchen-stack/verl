@@ -55,7 +55,15 @@ class Tracking:
         "file",
     ]
 
-    def __init__(self, project_name, experiment_name, default_backend: str | list[str] = "console", config=None):
+    def __init__(
+        self,
+        project_name,
+        experiment_name,
+        default_backend: str | list[str] = "console",
+        config=None,
+        resume_step: int | None = None,
+    ):
+        """``resume_step``: checkpoint step the run continues from; the file backend keeps its rows up to that step."""
         if isinstance(default_backend, str):
             default_backend = [default_backend]
         for backend in default_backend:
@@ -178,7 +186,7 @@ class Tracking:
             self.logger["clearml"] = ClearMLLogger(project_name, experiment_name, config)
 
         if "file" in default_backend:
-            self.logger["file"] = FileLogger(project_name, experiment_name)
+            self.logger["file"] = FileLogger(project_name, experiment_name, resume_step=resume_step)
 
     def log(self, data, step, backend=None):
         for default_backend, logger_instance in self.logger.items():
@@ -269,7 +277,13 @@ class _TrackioLoggingAdapter:
 
 
 class FileLogger:
-    def __init__(self, project_name: str, experiment_name: str):
+    """JSONL metrics file, one ``{"step", "data"}`` row per call.
+
+    By default an existing file is overwritten. With ``resume_step`` the rows up to that step are kept and new rows are
+    appended; rows of later steps (trained again after the resume) move to ``<file>.discarded``.
+    """
+
+    def __init__(self, project_name: str, experiment_name: str, resume_step: int | None = None):
         self.project_name = project_name
         self.experiment_name = experiment_name
 
@@ -280,7 +294,29 @@ class FileLogger:
             os.makedirs(directory, exist_ok=True)
             self.filepath = os.path.join(directory, f"{self.experiment_name}.jsonl")
         print(f"Creating file logger at {os.path.abspath(self.filepath)}")
-        self.fp = open(self.filepath, "wb", buffering=0)
+        if resume_step is not None and os.path.exists(self.filepath):
+            self._rewind(resume_step)
+            self.fp = open(self.filepath, "ab", buffering=0)
+        else:
+            self.fp = open(self.filepath, "wb", buffering=0)
+
+    def _rewind(self, resume_step: int):
+        kept, discarded = [], []
+        with open(self.filepath, "rb") as stream:
+            for line in stream:
+                try:
+                    keep = orjson.loads(line)["step"] <= resume_step
+                except (orjson.JSONDecodeError, KeyError, TypeError):  # e.g. a last line cut off by a kill
+                    keep = False
+                (kept if keep else discarded).append(line.rstrip(b"\n") + b"\n")
+        if discarded:
+            with open(f"{self.filepath}.discarded", "ab") as stream:
+                stream.writelines(discarded)
+        tmp = f"{self.filepath}.tmp"
+        with open(tmp, "wb") as stream:
+            stream.writelines(kept)
+        os.replace(tmp, self.filepath)
+        print(f"File logger: resuming at step {resume_step}, kept {len(kept)} rows, discarded {len(discarded)}")
 
     def log(self, data, step):
         data = {"step": step, "data": data}

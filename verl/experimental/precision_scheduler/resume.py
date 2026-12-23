@@ -10,9 +10,10 @@ first ``k`` rollouts:
 * the switch-cohort JSONL: keep cohorts with ``rollout_index <= k`` (the restarted vLLM engine continues
   at ``k + 1`` through ``VLLM_DUAL_PRECISION_ROLLOUT_INDEX_START=k``);
 * ``online_ema_state.json`` and ``policy.json`` are removed: the watcher rewrites revision ``k`` on start.
-* ``metrics/*.jsonl`` keep rows with ``step <= k`` (the steps after it are trained again);
 * ``online_ema_history.jsonl`` keeps rows with ``completed_steps <= k``; the removed rows are saved
   next to it with the suffix ``.rewound`` so nothing is lost.
+
+The metrics file is not handled here: the trainer cuts it back itself, in every arm (``FileLogger`` ``resume_step``).
 
 The originals of every rewritten file are kept with the suffix ``.pre_resume<k>``.
 """
@@ -86,13 +87,6 @@ def rewind_run(run_dir: Path, step: int, batch: int, cohort_name: str = "switch_
                     stream.write(json.dumps(row) + "\n")
         _write_jsonl(history, kept)
         report["history"] = {"before": len(rows), "after": len(kept)}
-    for metrics in sorted((run_dir / "metrics").glob("*.jsonl")):
-        rows = read_jsonl(metrics)
-        kept = [r for r in rows if not isinstance(r.get("step"), int) or r["step"] <= step]
-        if len(kept) != len(rows):
-            _backup(metrics, step)
-            _write_jsonl(metrics, kept)
-        report.setdefault("metrics", {})[metrics.name] = {"before": len(rows), "after": len(kept)}
     for name in ("online_ema_state.json", "policy.json"):
         path = run_dir / name
         if path.exists():
