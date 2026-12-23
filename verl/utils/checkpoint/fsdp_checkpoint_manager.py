@@ -174,7 +174,9 @@ class FSDPCheckpointManager(BaseCheckpointManager):
             if self.should_load_model:
                 remote_model_path = os.path.join(local_path, f"model_world_size_{self.world_size}_rank_{self.rank}.pt")
                 local_model_path = copy_to_local(remote_model_path)
-                model_state_dict = torch.load(local_model_path, weights_only=False)
+                # To CPU: the shards were saved from the GPU, and loading them there would hold a second copy of the model
+                # next to the live one (does not fit on 40GB for a 4B fp32 model).
+                model_state_dict = torch.load(local_model_path, map_location="cpu", weights_only=False)
                 self.model.load_state_dict(model_state_dict)
                 log_with_rank(f"Loaded model from {remote_model_path}", rank=self.rank, logger=logger)
 
