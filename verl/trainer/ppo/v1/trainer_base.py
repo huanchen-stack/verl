@@ -432,12 +432,17 @@ class PPOTrainer(ABC):
             return False
         if self.global_steps != 0:
             raise RuntimeError("save_initial_checkpoint requires a fresh run with global_steps == 0")
+        # The rollout engine is awake here (first weight sync already done), unlike at the periodic saves. With
+        # param_offload the save loads the trainer back onto the GPU, which does not fit next to a large KV cache.
+        self.checkpoint_manager.sleep_replicas()
         self._save_checkpoint()
         # Frozen stdout marker: launchers wait for it before starting the paired runs.
         print("VERL_INITIAL_CHECKPOINT_COMPLETE step=0", flush=True)
         if self.config.trainer.get("exit_after_initial_checkpoint", False):
             self._shutdown_dump_executor()
             return True
+        # Training continues: wake the rollout engine the same way every step does.
+        self.checkpoint_manager.update_weights(self.global_steps)
         return False
 
     def _rollout_only_total_steps(self) -> int:

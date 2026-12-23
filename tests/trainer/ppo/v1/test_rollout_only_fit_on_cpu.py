@@ -112,6 +112,8 @@ def _make_trainer(tmp_path, **trainer_overrides) -> PPOTrainer:
         "_compute_metrics",
     ):
         setattr(trainer, name, MagicMock(name=name))
+    trainer.checkpoint_manager = MagicMock(name="checkpoint_manager")
+    trainer.checkpoint_manager.attach_mock(trainer._save_checkpoint, "save")
     return trainer
 
 
@@ -241,6 +243,8 @@ def test_save_initial_checkpoint_gate(tmp_path, patched_module, capsys):
     trainer._validate.assert_not_called()
     trainer.step.assert_not_called()
     trainer._shutdown_dump_executor.assert_called_once()
+    # The rollout engine must be asleep during the save, and stays asleep when the run exits.
+    assert [c[0] for c in trainer.checkpoint_manager.mock_calls] == ["sleep_replicas", "save"]
 
 
 def test_save_initial_checkpoint_requires_fresh_run(tmp_path, patched_module):
@@ -257,6 +261,7 @@ def test_save_initial_checkpoint_without_exit_continues(tmp_path, patched_module
     trainer.fit(agent_loop_manager=MagicMock())
     trainer._save_checkpoint.assert_called_once()
     assert trainer.step.call_count == 1
+    assert [c[0] for c in trainer.checkpoint_manager.mock_calls] == ["sleep_replicas", "save", "update_weights"]
 
 
 def test_master_port_range_from_config_and_env(tmp_path, monkeypatch):
