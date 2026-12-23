@@ -50,7 +50,7 @@ verl-side designs live here.
 |---|---|
 | `activate.sh clean\|dirty\|vanilla [VLLM_ROOT]` | select the vLLM/verl trees and pin `LD_LIBRARY_PATH`; source it before any python |
 | `check_env.py --expect KIND [--pick-gpus N] [--write-version-file ROOT]` | contract check every launcher runs first; GPU preflight (decision 13); honest `vllm/_version.py` writer |
-| `run_gpu.sh --gpus IDS [--timeout S] -- CMD` | the GPU launcher: own process group, private Ray temp dir, kill on exit, fails if a process of ours remains |
+| `run_gpu.sh --gpus IDS [--timeout S] -- CMD` | the GPU launcher: own process group, private Ray temp dir, kill on exit, reaps orphaned processes of ours while the command runs, fails if one remains |
 | `populate_vllm_worktree.sh SRC DST` | copy the gitignored precompiled payload into a new vLLM worktree |
 | `greedy_identity.py --env KIND --out FILE` | greedy token dump used by the vanilla / dirty / clean identity smoke test |
 

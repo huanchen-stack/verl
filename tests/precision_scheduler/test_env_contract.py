@@ -348,3 +348,58 @@ def test_run_gpu_accepts_gpu_1_and_refuses_missing_gpus():
     assert r.returncode != 2 and "never allowed" not in r.stderr, r.stderr
     r = subprocess.run(["bash", str(ENV_DIR / "run_gpu.sh"), "--", "true"], capture_output=True, text=True)
     assert r.returncode == 2 and "--gpus required" in r.stderr
+
+
+FAKE_NVIDIA_SMI = """#!/usr/bin/env bash
+case "$*" in
+  *memory.used*) echo 0 ;;
+  *) for p in $(cat "$FAKE_PIDS"); do s=$(ps -o stat= -p "$p"); [ -n "$s" ] && [ "${s:0:1}" != Z ] && echo "$p"; done ;;
+esac
+exit 0
+"""
+# Starts a "GPU process" in its own process group (the launcher's group kill misses it) and records its pid.
+SPAWN = (
+    "import os, subprocess, sys; "
+    "p = subprocess.Popen(['sleep', '120'], preexec_fn=lambda: os.setpgid(0, 0)); "
+    "open(os.environ['FAKE_PIDS'], 'a').write(f'{p.pid}\\n')"
+)
+
+
+def _run_launcher(tmp_path, command: str) -> subprocess.CompletedProcess:
+    smi = tmp_path / "nvidia-smi"
+    smi.write_text(FAKE_NVIDIA_SMI)
+    smi.chmod(0o755)
+    (tmp_path / "pids").touch()
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "FAKE_PIDS": str(tmp_path / "pids"),
+        "RUN_GPU_REAP_INTERVAL": "0.5",
+        "PY": sys.executable,
+        "SPAWN": SPAWN,
+    }
+    launcher = ["bash", str(ENV_DIR / "run_gpu.sh"), "--gpus", "0", "--", "bash", "-c", command]
+    return subprocess.run(launcher, capture_output=True, text=True, env=env, timeout=100)
+
+
+def test_run_gpu_reaps_orphans_while_the_command_runs(tmp_path):
+    # The spawning python exits at once, so its child is an orphan; the command must see it gone before it ends.
+    command = '"$PY" -c "$SPAWN"; sleep 5; kill -0 "$(cat "$FAKE_PIDS")" 2>/dev/null && exit 9; exit 0'
+    r = _run_launcher(tmp_path, command)
+    assert r.returncode == 0, r.stderr
+    assert "orphaned pid" in r.stderr
+
+
+def test_run_gpu_leaves_attached_processes_alone(tmp_path):
+    wait = "import time; time.sleep(5); sys.exit(p.poll() is not None)"
+    command = f'"$PY" -c "$SPAWN; {wait}"; rc=$?; kill $(cat "$FAKE_PIDS"); exit $rc'
+    r = _run_launcher(tmp_path, command)
+    assert r.returncode == 0, r.stderr
+    assert "orphaned pid" not in r.stderr
+
+
+@pytest.mark.parametrize("rc", [0, 7])
+def test_run_gpu_kills_leftovers_and_keeps_the_exit_code(tmp_path, rc):
+    r = _run_launcher(tmp_path, f'"$PY" -c "$SPAWN"; exit {rc}')
+    assert r.returncode == rc, r.stderr
+    assert "leftover pid" in r.stderr
