@@ -99,6 +99,24 @@ def test_plan_population_alive_at_each_cut(tmp_path):
         tw.plan_continuations(rows, [1000], cap=CAP, prompt_ids_for=lambda tid: list(range(11)))
 
 
+def test_repeated_batch_positions_become_dataset_rows():
+    def row(tid):
+        return {"trace_request_id": tid, "prompt_tokens": 1}
+
+    # Two rollouts of three prompts without extra_info.index; requests may start in any order within a rollout.
+    ids = ["idx-0_0", "idx-2_0", "idx-1_0", "idx-1_0", "idx-0_0", "idx-2_0"]
+    fixed = [r["trace_request_id"] for r in tw.unique_trace_ids([row(t) for t in ids])]
+    assert fixed == ["idx-0_0", "idx-2_0", "idx-1_0", "idx-4_0", "idx-3_0", "idx-5_0"]
+    # already unique: untouched
+    unique = [row("idx-7_0"), row("idx-31_0")]
+    assert tw.unique_trace_ids(unique) is unique
+    # an incomplete rollout, or ids that are not batch positions, cannot be mapped to rows
+    with pytest.raises(ValueError):
+        tw.unique_trace_ids([row(t) for t in ids[:5]])
+    with pytest.raises(ValueError):
+        tw.unique_trace_ids([row(t) for t in ("idx-5_0", "idx-9_0", "idx-5_0", "idx-9_0")])
+
+
 def test_run_writes_trace_that_grouped_traces_reads(tmp_path):
     lengths = [300, 800, 1200, 2500, 3100, 4000, 4000, 900]
     bf_trace = tmp_path / "bf16" / "trace.jsonl"

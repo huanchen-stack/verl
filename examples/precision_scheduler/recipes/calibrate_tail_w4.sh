@@ -26,7 +26,8 @@ source "${here}/../common.sh"
 batch="${INITIAL_BATCH:-32}"
 steps="${ROLLOUT_STEPS:-8}"
 cap="${RESPONSE_CAP:-24576}"
-data="${DATA_FILE:-${PS_DATA_ROOT:?set PS_DATA_ROOT or DATA_FILE}/gsm8k_messages_2048/train.parquet}"
+# Both paths read this file: path 2 rebuilds the prompts of path 1 from it.
+data="${DATA_FILE:-${DATA_DIR:-${PS_DATA_ROOT:?set PS_DATA_ROOT, DATA_DIR or DATA_FILE}/gsm8k_messages_2048}/train.parquet}"
 bf_dir="${RUN_DIR}/bf16"
 tail_dir="${RUN_DIR}/tail_w4"
 bf_trace="${bf_dir}/traces/request_lifetimes_replica000_node000.jsonl"
@@ -37,7 +38,7 @@ bf_trace="${bf_dir}/traces/request_lifetimes_replica000_node000.jsonl"
 if [[ "${SKIP_BF16:-0}" != "1" ]]; then
   RUN_DIR="${bf_dir}" POLICY=bf16 INITIAL_BATCH="${batch}" TRAIN_BATCH_SIZE="${batch}" ROLLOUT_N=1 \
     RESPONSE_CAP="${cap}" TOTAL_STEPS="${steps}" PROJECT_NAME="${PROJECT_NAME:-calib_tail_w4}" \
-    bash "${here}/rollout_only.sh" "$@"
+    bash "${here}/rollout_only.sh" "data.train_files=${data}" "$@"
 fi
 [[ -s "${bf_trace}" ]] || ps_die "BF16 calibration trace missing: ${bf_trace}"
 

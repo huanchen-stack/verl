@@ -136,6 +136,33 @@ def bf16_requests(trace: Path, *, cap: int, limit: int | None = None) -> list[di
     return out
 
 
+def unique_trace_ids(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give every calibration request its own trace id: ``idx-<dataset row>_<session>``.
+
+    A dataset without ``extra_info.index`` gets the position in the batch as its index, so every rollout repeats
+    ``idx-0 .. idx-<batch-1>``. Rollouts read the dataset in order, so the k-th request with id ``idx-<i>`` is row
+    ``k * batch + i``. Traces whose ids are already unique are returned unchanged.
+    """
+    seen: dict[str, int] = {}
+    parsed = []
+    for row in rows:
+        tid = row["trace_request_id"]
+        parsed.append((tid, seen.get(tid, 0)))
+        seen[tid] = seen.get(tid, 0) + 1
+    if len(seen) == len(rows):
+        return rows
+    batch, sessions = len(seen), {tid.partition("_")[2] for tid in seen}
+    if len(sessions) != 1 or {tid.partition("_")[0] for tid in seen} != {f"idx-{i}" for i in range(batch)}:
+        raise ValueError(f"repeated trace ids are not batch positions 0..{batch - 1} with one session each")
+    if len(set(seen.values())) != 1:
+        raise ValueError(f"trace ids repeat unevenly over {len(rows)} requests: a rollout of {batch} is incomplete")
+    out = []
+    for row, (tid, rollout) in zip(rows, parsed):
+        head, _, session = tid.partition("_")
+        out.append({**row, "trace_request_id": f"idx-{rollout * batch + int(head[len('idx-'):])}_{session}"})
+    return out
+
+
 def plan_continuations(
     rows: Iterable[dict[str, Any]],
     cuts: Sequence[int],
@@ -416,5 +443,6 @@ __all__ = [
     "prompt_ids_from_parquet",
     "run_continuations",
     "split_request_id",
+    "unique_trace_ids",
     "write_manifest",
 ]

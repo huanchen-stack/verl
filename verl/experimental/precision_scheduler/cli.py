@@ -173,7 +173,7 @@ def cmd_calib_tail_w4(args: argparse.Namespace) -> int:
     """Plan (and unless --dry-run, run) the tail-W4 continuation calibration."""
     from . import tail_w4_calibration as tw
 
-    rows = tw.bf16_requests(args.bf_trace, cap=args.cap, limit=args.calibration_requests)
+    rows = tw.unique_trace_ids(tw.bf16_requests(args.bf_trace, cap=args.cap, limit=args.calibration_requests))
     lengths = [r["length"] for r in rows]
     if args.cut_tokens is not None:
         cuts = tw.cut_frontiers(lengths, tokens=args.cut_tokens, step=args.step, cap=args.cap)
