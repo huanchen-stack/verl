@@ -17,7 +17,8 @@
 # Knobs (all optional): TRAINER=megatron TRAIN_BATCH_SIZE=16 ROLLOUT_N=4 RESPONSE_CAP=16384 PROMPT_CAP=2048
 #   MAX_MODEL_LEN=cap+prompt GMEM=0.50 TOTAL_STEPS=4 SAVE_FREQ=-1 ACTOR_LR=1e-6 USE_KL_LOSS=True
 #   PPO_MAX_TOKEN_LEN=<prompt+response, default max_model_len> ENFORCE_EAGER=false WEIGHT_BUCKET_MB=4096 ROLLOUT_SEED=42 MAX_CKPT_TO_KEEP=2
-#   USE_FUSED_KERNELS=true USE_DYNAMIC_BSZ=true ACTOR_PARAM_OFFLOAD=false
+#   USE_FUSED_KERNELS=true ACTOR_PARAM_OFFLOAD=false
+#   USE_DYNAMIC_BSZ=true (false for fsdp2 without flash-attn: one sequence per micro-batch)
 #   CALCULATE_LOG_PROBS=True (rollout log-probs; rollout-only recipes set False)
 #   megatron only: RECOMPUTE_GRANULARITY=full RECOMPUTE_METHOD=uniform RECOMPUTE_NUM_LAYERS=1
 #     ATTENTION_BACKEND=auto ACTOR_GRAD_OFFLOAD=false ACTOR_OPTIMIZER_OFFLOAD=false
@@ -49,7 +50,6 @@ weight_bucket_mb="${WEIGHT_BUCKET_MB:-4096}"
 rollout_seed="${ROLLOUT_SEED:-42}"
 max_ckpt_to_keep="${MAX_CKPT_TO_KEEP:-2}"
 use_fused_kernels="${USE_FUSED_KERNELS:-true}"
-use_dynamic_bsz="${USE_DYNAMIC_BSZ:-true}"
 gradient_checkpointing="${GRADIENT_CHECKPOINTING:-true}"
 actor_param_offload="${ACTOR_PARAM_OFFLOAD:-false}"
 # fsdp2 attention: flash_attention_2 + padding removal when the flash-attn package is installed, otherwise PyTorch sdpa
@@ -66,6 +66,12 @@ calculate_log_probs="${CALCULATE_LOG_PROBS:-True}"
 actor_micro_batch_size="${ACTOR_MICRO_BATCH_SIZE:-1}"
 logprob_micro_batch_size="${LOGPROB_MICRO_BATCH_SIZE:-1}"
 trainer_engine="${TRAINER:-megatron}"
+# Dynamic micro-batches are filled by real token count. The sdpa path pads every sequence to the longest one in its
+# micro-batch, so one long answer packed with short ones needs several times the intended memory (this ran out of memory
+# on a 40GB GPU). There, run one sequence at a time: no padding, and the same update, because the loss is a token mean over
+# the whole batch.
+if [[ "${trainer_engine}" == "fsdp2" && "${fsdp_remove_padding}" == "false" ]]; then dynamic_default=false; else dynamic_default=true; fi
+use_dynamic_bsz="${USE_DYNAMIC_BSZ:-${dynamic_default}}"
 recompute_granularity="${RECOMPUTE_GRANULARITY:-full}"
 recompute_method="${RECOMPUTE_METHOD:-uniform}"
 recompute_num_layers="${RECOMPUTE_NUM_LAYERS:-1}"
