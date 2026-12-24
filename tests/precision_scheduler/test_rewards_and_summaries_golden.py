@@ -75,11 +75,18 @@ def test_gsm8k_last_number(rewards, output, gold, expected):
     [
         ("<think>x</think><answer>16</answer>", "16", 1.0),
         ("<think>x</think><answer>17</answer>", "16", 0.0),
-        (r"Thus \boxed{\frac{1}{2}}.", "1/2", 1.0),
+        ("work</think>" + r"Thus \boxed{\frac{1}{2}}.", "1/2", 1.0),
+        # a stray tag in the reasoning does not swallow the real answer
+        ("put it in <answer> tags. So 63.</think>\n<answer>127</answer>", "127", 1.0),
+        ("<answer>3</answer> no.</think><answer>127</answer>", "3", 0.0),
+        # cut off: no credit for a number mentioned on the way
+        ("so x = 16. Let me double-check", "16", 0.0),
+        ("maybe <answer>16</answer> but wait", "16", 0.0),
+        # thinking off: the text ends with its answer
+        ("2 * 8 = 16.\n<answer>16</answer>\n", "16", 1.0),
     ],
 )
 def test_bigmath_math_verify_cases(rewards, output, gold, expected):
-    """The archived test_bigmath_accuracy_reward.py cases."""
     result = rewards.compute_score("bigmath_math_verify", output, gold)
     assert result["score"] == expected and result["accuracy"] == expected
 

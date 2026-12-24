@@ -14,16 +14,16 @@
 """One reward entry point for every precision-scheduler dataset, dispatching on ``data_source``.
 
 Merges the four archived reward files (``gsm8k_flexible_reward.py``, ``universal_reward.py``,
-``bigmath_accuracy_reward.py``, ``qerl_style_reward.py``); the scoring rules are byte-for-byte the
-archived ones so re-scoring an archived rollout dump reproduces the stored rewards:
+``bigmath_accuracy_reward.py``, ``qerl_style_reward.py``). Except for ``bigmath_math_verify``, the scoring
+rules are byte-for-byte the archived ones, so re-scoring an archived rollout dump reproduces the stored rewards:
 
 * ``openai/gsm8k``            last number of the final 2000 characters, Decimal-equal to the gold
                               (commas stripped);
-* ``bigmath_math_verify``     last ``<answer>...</answer>`` re-boxed as ``\\boxed{}`` (or the raw text)
-                              through ``verl.utils.reward_score.math_verify``; binary. The archived
-                              ``universal_reward.py`` (eos math500 / bigmath_hard) passed the raw string
-                              without re-boxing; both give the same score on every archived dump;
-* ``bigmath_qerl_search`` /   same accuracy plus a 0.1 format bonus when an answer tag and
+* ``bigmath_math_verify``     Math-Verify on the final answer, binary; an answer that never finished scores 0
+                              (``final_answer``). Until 2026-12-24 a cut-off answer was graded on its whole
+                              text, so it could score by mentioning the right number, and a stray
+                              ``<answer>`` in the reasoning swallowed the real one;
+* ``bigmath_qerl_search`` /   the archived accuracy (last ``<answer>...</answer>`` re-boxed, or the whole text) plus a 0.1 format bonus when an answer tag and
   ``clean_bigmath_learnability`` ``</think>`` are present (the BF16 learnability searches; the archived
                               20260904 search crashed on its own ``clean_bigmath_learnability`` source);
 * ``eos_hazard/<workload>``   case-insensitive substring match of the gold in the last 2000 chars
@@ -81,6 +81,33 @@ def bigmath_accuracy(solution_str: str, ground_truth: str) -> tuple[float, bool]
     return accuracy, has_answer_tag
 
 
+def final_answer(solution_str: str) -> str | None:
+    """The text to grade, or None if the answer never finished.
+
+    With reasoning, only what follows the last ``</think>`` counts. Without a ``</think>`` the text must end with its
+    answer tag: anything else was cut off, or is still reasoning. The answer is the last ``<answer>`` tag, so a stray
+    tag earlier in the text cannot swallow it. A finished answer without the tag is graded as it is.
+    """
+    _, thought, tail = solution_str.rpartition("</think>")
+    if not thought and not tail.rstrip().lower().endswith("</answer>"):
+        return None
+    lowered = tail.lower()
+    end = lowered.rfind("</answer>")
+    start = lowered.rfind("<answer>", 0, end) if end >= 0 else -1
+    if start >= 0:
+        return rf"\boxed{{{tail[start + len('<answer>') : end].strip()}}}"
+    return tail if thought else None
+
+
+def finished_accuracy(solution_str: str, ground_truth: str) -> float:
+    from verl.utils.reward_score.math_verify import compute_score as verify_math
+
+    answer = final_answer(solution_str)
+    if answer is None:
+        return 0.0
+    return float(verify_math(answer, str(ground_truth), timeout_score=0, timeout=MATH_VERIFY_TIMEOUT))
+
+
 def substring_accuracy(solution_str: str, ground_truth: str) -> float:
     return float(str(ground_truth).strip().lower() in solution_str[-TAIL_CHARS:].lower())
 
@@ -93,7 +120,7 @@ def compute_score(
         score = gsm8k_accuracy(solution_str, ground_truth)
         return {"score": score, "accuracy": score}
     if data_source == BIGMATH:
-        accuracy, _ = bigmath_accuracy(solution_str, ground_truth)
+        accuracy = finished_accuracy(solution_str, ground_truth)
         return {"score": accuracy, "accuracy": accuracy}
     if data_source in BIGMATH_SEARCH:
         accuracy, has_answer_tag = bigmath_accuracy(solution_str, ground_truth)

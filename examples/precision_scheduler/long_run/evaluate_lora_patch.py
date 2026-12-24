@@ -116,9 +116,8 @@ def render_prompts(tokenizer, frame, enable_thinking: bool) -> list[str]:
     prompts = []
     for messages in frame["prompt"]:
         messages = messages.tolist() if hasattr(messages, "tolist") else messages
-        kwargs = {"tokenize": False, "add_generation_prompt": True}
-        if enable_thinking:
-            kwargs["enable_thinking"] = True
+        # Always explicit: some templates think by default.
+        kwargs = {"tokenize": False, "add_generation_prompt": True, "enable_thinking": enable_thinking}
         prompts.append(tokenizer.apply_chat_template(list(messages), **kwargs))
     return prompts
 
