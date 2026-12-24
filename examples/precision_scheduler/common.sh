@@ -25,6 +25,7 @@
 #                      instead of showing up as garbage generations seven minutes later)
 #   PORT_BASE          torch-distributed master port range base (default 47000 + 300 * first visible GPU)
 #   DRY_RUN=1          print the resolved override list (one `OVERRIDE<TAB>...` line each) and exit 0
+#   ENABLE_THINKING    true|false: overrides the model overlay's enable_thinking (default: the overlay's)
 #   RUN_TIMEOUT        GNU timeout duration for the trainer (default 12h)
 # Extra positional arguments of every recipe are appended verbatim as Hydra overrides.
 #
@@ -43,10 +44,13 @@ ps_die() { echo "$(basename "${BASH_SOURCE[1]:-recipe}"): $*" >&2; exit 2; }
 ps_chat_template_kwargs() {
   local overlay="${PS_MODELS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/models}/$1.yaml"
   [[ -r "${overlay}" ]] || { echo '{}'; return; }
-  "${PS_PYTHON:-python}" - "${overlay}" <<'PY'
+  "${PS_PYTHON:-python}" - "${overlay}" "${ENABLE_THINKING:-}" <<'PY'
 import json, sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
-print(json.dumps((cfg.get("data") or {}).get("apply_chat_template_kwargs") or {}))
+kwargs = (cfg.get("data") or {}).get("apply_chat_template_kwargs") or {}
+if sys.argv[2]:
+    kwargs["enable_thinking"] = sys.argv[2] == "true"
+print(json.dumps(kwargs))
 PY
 }
 
@@ -169,6 +173,11 @@ ps_common_overrides() {
     "ray_kwargs.ray_init.include_dashboard=False"
     "ray_kwargs.ray_init._temp_dir=${ray_tmp}"
   )
+  case "${ENABLE_THINKING:-}" in
+    "") ;;
+    true|false) PS_COMMON_OVERRIDES+=("++data.apply_chat_template_kwargs.enable_thinking=${ENABLE_THINKING}") ;;
+    *) ps_die "ENABLE_THINKING must be true or false (got '${ENABLE_THINKING}')" ;;
+  esac
   if [[ -n "${MODEL_PATH:-}" ]]; then
     PS_COMMON_OVERRIDES+=("actor_rollout_ref.model.path=${MODEL_PATH}")
   fi
